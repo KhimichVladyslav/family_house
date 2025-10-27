@@ -5,7 +5,23 @@ description = "Default template for PDM package"
 authors = [
     {name = "Vladyslav Khimich", email = "vladyslav.khimich@gmail.com"},
 ]
-dependencies = ["pytest>=8.4.2"]
+dependencies = [
+    "fastapi>=0.120.0",
+    "uvicorn[standard]>=0.38.0",
+    "python-telegram-bot>=22.5",
+    "celery>=5.4.0",
+    "redis>=7.0.0",
+    "pydantic>=2.12.3",
+    "sqlmodel>=0.0.27",
+    "SQLAlchemy>=2.0.44",
+    "jinja2>=3.1.6",
+    "gspread>=6.2.1",
+    "google-auth>=2.41.1",
+    "requests>=2.32.5",
+    "python-dateutil>=2.9.0.post0",
+    "qrcode>=8.2",
+    "Pillow>=12.0.0",
+]
 requires-python = "==3.13.*"
 readme = "README.md"
 license = {text = "MIT"}
@@ -13,3 +29,7 @@ license = {text = "MIT"}
 
 [tool.pdm]
 distribution = false
+
+[build-system]
+requires = ["pdm-backend"]
+build-backend = "pdm.backend"
