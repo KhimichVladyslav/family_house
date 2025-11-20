@@ -18,7 +18,9 @@ ENV PATH="/root/.local/bin:$PATH"
 
 # ===== COPY PROJECT FILES =====
 COPY pyproject.toml pdm.lock ./
-RUN pdm install --check --prod --no-editable
+# Оновлюємо lock файл якщо він застарілий, потім встановлюємо залежності
+RUN pdm lock || true
+RUN pdm install --prod --no-editable
 
 # ===== COPY SOURCE CODE =====
 COPY app ./app

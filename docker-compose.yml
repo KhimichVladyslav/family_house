@@ -1,49 +1,22 @@
 version: "3.9"
 
 services:
-  api:
-    build: .
-    container_name: family_house_api
-    command: >
-      pdm run uvicorn app.main:app
-      --host 0.0.0.0
-      --port 8000
-    env_file: .env
-    volumes:
-      - ./data:/app/data
+  postgres:
+    image: postgres:16-alpine
+    container_name: family_house_postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: family_house
     ports:
-      - "8000:8000"
-    depends_on:
-      - redis
-
-  bot:
-    build: .
-    container_name: family_house_bot
-    command: pdm run python -m app.bot
-    env_file: .env
+      - "5433:5432"  # Зовнішній порт 5433, внутрішній 5432
     volumes:
-      - ./data:/app/data
-    depends_on:
-      - redis
-
-  worker:
-    build: .
-    container_name: family_house_worker
-    command: pdm run celery -A app.celery_app.celery worker --loglevel=INFO
-    env_file: .env
-    volumes:
-      - ./data:/app/data
-    depends_on:
-      - redis
-
-  beat:
-    build: .
-    container_name: family_house_beat
-    command: >
-      bash -lc "pdm run celery -A app.celery_app.celery beat --loglevel=INFO"
-    env_file: .env
-    depends_on:
-      - redis
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   redis:
     image: redis:7-alpine
@@ -52,6 +25,71 @@ services:
       - "6379:6379"
     volumes:
       - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build: .
+    container_name: family_house_api
+    command: >
+      pdm run uvicorn app.main:app
+      --host 0.0.0.0
+      --port 8000
+      --reload
+    env_file: .env
+    volumes:
+      - ./app:/app/app
+    ports:
+      - "8001:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  bot:
+    build: .
+    container_name: family_house_bot
+    command: pdm run python -m app.bot
+    env_file: .env
+    volumes:
+      - ./app:/app/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build: .
+    container_name: family_house_worker
+    command: pdm run celery -A app.celery_app.celery worker --loglevel=INFO
+    env_file: .env
+    volumes:
+      - ./app:/app/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  beat:
+    build: .
+    container_name: family_house_beat
+    command: >
+      pdm run celery -A app.celery_app beat --loglevel=INFO
+    env_file: .env
+    volumes:
+      - ./app:/app/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
 volumes:
+  postgres-data:
   redis-data:

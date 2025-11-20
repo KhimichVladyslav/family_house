@@ -12,8 +12,10 @@ dependencies = [
     "celery>=5.4.0",
     "redis>=7.0.0",
     "pydantic>=2.12.3",
+    "pydantic-settings>=2.0.0",
     "sqlmodel>=0.0.27",
     "SQLAlchemy>=2.0.44",
+    "psycopg2-binary>=2.9.9",
     "jinja2>=3.1.6",
     "gspread>=6.2.1",
     "google-auth>=2.41.1",
@@ -21,6 +23,7 @@ dependencies = [
     "python-dateutil>=2.9.0.post0",
     "qrcode>=8.2",
     "Pillow>=12.0.0",
+    "icalendar>=5.0.0",
 ]
 requires-python = "==3.13.*"
 readme = "README.md"

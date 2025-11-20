@@ -1,79 +1,242 @@
-from config import get_settings
-from booking.adapters import ics_to_records
-from db import upsert_external_booking, add_income, add_expense, stats_period
-from sheets import append_row
+"""Celery задачі"""
+from datetime import datetime, date
+from typing import List, Dict, Any
+from app.celery_app import celery
+from app.db import SessionLocal
+from app.models import Booking, Apartment, Transaction, TransactionType, ApartmentAssignment, User
+from app.config import settings
 import requests
-from celery_app import celery
-
-settings = get_settings()
+import json
 
 
-def _send_telegram_message(text: str):
-    if not settings.REPORT_CHAT_IDS: return 0
-    token = settings.TELEGRAM_BOT_TOKEN;
-    base = f"https://api.telegram.org/bot{token}/sendMessage";
-    sent = 0
-    for cid in [c.strip() for c in settings.REPORT_CHAT_IDS.split(',') if c.strip()]:
-        try:
-            r = requests.post(base, json={"chat_id": int(cid), "text": text, "parse_mode": "Markdown"})
-            if r.ok: sent += 1
-        except Exception:
-            pass
-    return sent
-
-
-@celery.task
-def sync_booking_ics():
-    urls = []
-    for i in range(1, 10):
-        u = getattr(settings, f"BOOKING_ICS_URL_{i}", None);
-        a = getattr(settings, f"BOOKING_ICS_APT_{i}", None)
-        if u and a: urls.append((u, a))
-    synced = new = updated = 0
-    for url, apt in urls:
-        try:
-            for rec in ics_to_records(url, apt):
-                obj, is_new = upsert_external_booking(rec);
-                synced += 1
-                if is_new:
-                    new += 1
-                    try:
-                        _send_telegram_message(
-                            f"🆕 *Нове бронювання (Booking)*\n• {obj.apartment}: {obj.checkin} → {obj.checkout}, {obj.days} дн., {obj.guest_name or '-'}")
-                    except Exception:
-                        pass
-                else:
-                    updated += 1
-        except Exception:
-            pass
-    return {"synced": synced, "new": new, "updated": updated}
-
-
-@celery.task
-def record_income(apartment: str, amount_uah: float, note: str | None = None):
-    row = add_income(apartment, amount_uah, note)
+@celery.task(name="sync_booking_data")
+def sync_booking_data():
+    """Синхронізація даних з API букінгу"""
+    # Спочатку перевіряємо ICS календарі (найпростіший варіант)
+    from app.ics_parser import sync_ics_bookings
+    
+    ics_results = sync_ics_bookings()
+    if ics_results:
+        return {"status": "success", "source": "ics", "results": ics_results}
+    
+    # Якщо ICS не налаштовано, використовуємо REST API
+    if not settings.BOOKING_API_KEY or not settings.BOOKING_API_URL:
+        return {"status": "skipped", "reason": "Booking API not configured"}
+    
+    db = SessionLocal()
     try:
-        append_row("Income", [row.created_at.isoformat(timespec="seconds"), apartment, amount_uah, note or ""])
-    except Exception:
-        pass
-    return {"ok": True}
+        # Приклад інтеграції з API букінгу
+        # Тут потрібно буде адаптувати під конкретний API
+        headers = {
+            "Authorization": f"Bearer {settings.BOOKING_API_KEY}",
+            "Content-Type": "application/json"
+        }
+        
+        # Отримуємо всі активні квартири
+        apartments = db.query(Apartment).filter(Apartment.is_active == True).all()
+        
+        for apartment in apartments:
+            if not apartment.booking_id:
+                continue
+                
+            try:
+                # Приклад запиту до API (потрібно адаптувати)
+                response = requests.get(
+                    f"{settings.BOOKING_API_URL}/bookings",
+                    headers=headers,
+                    params={"property_id": apartment.booking_id},
+                    timeout=30
+                )
+                
+                if response.status_code == 200:
+                    bookings_data = response.json()
+                    
+                    # Обробка отриманих бронювань
+                    for booking_data in bookings_data.get("bookings", []):
+                        booking_ref = booking_data.get("reference")
+                        
+                        # Перевіряємо чи існує вже таке бронювання
+                        existing = db.query(Booking).filter(
+                            Booking.booking_reference == booking_ref
+                        ).first()
+                        
+                        if not existing:
+                            # Створюємо нове бронювання
+                            booking = Booking(
+                                apartment_id=apartment.id,
+                                booking_reference=booking_ref,
+                                guest_name=booking_data.get("guest_name"),
+                                check_in=datetime.fromisoformat(booking_data.get("check_in")),
+                                check_out=datetime.fromisoformat(booking_data.get("check_out")),
+                                total_amount=booking_data.get("total_amount"),
+                                status=booking_data.get("status", "confirmed"),
+                                booking_data=json.dumps(booking_data)
+                            )
+                            db.add(booking)
+                            
+                            # Створюємо транзакцію доходу
+                            if booking_data.get("total_amount"):
+                                transaction = Transaction(
+                                    user_id=1,  # Системний користувач
+                                    apartment_id=apartment.id,
+                                    type=TransactionType.INCOME,
+                                    amount=booking_data.get("total_amount"),
+                                    description=f"Бронювання {booking_ref}",
+                                    category="Бронювання"
+                                )
+                                db.add(transaction)
+            except Exception as apt_error:
+                # Логуємо помилку для конкретної квартири, але продовжуємо з іншими
+                print(f"Помилка синхронізації для квартири {apartment.id}: {apt_error}")
+                        
+        db.commit()
+        return {"status": "success", "synced_apartments": len(apartments)}
+        
+    except Exception as e:
+        db.rollback()
+        return {"status": "error", "error": str(e)}
+    finally:
+        db.close()
 
 
-@celery.task
-def record_expense(apartment: str, amount_uah: float, note: str | None = None):
-    row = add_expense(apartment, amount_uah, note)
+@celery.task(name="send_daily_report")
+def send_daily_report():
+    """Відправка щоденного звіту адміну"""
+    from app.bot import send_message_to_admin_sync
+    
+    db = SessionLocal()
     try:
-        append_row("Expense", [row.created_at.isoformat(timespec="seconds"), apartment, amount_uah, note or ""])
-    except Exception:
-        pass
-    return {"ok": True}
+        from datetime import date, timedelta
+        from sqlalchemy import func
+        
+        today = date.today()
+        yesterday = today - timedelta(days=1)
+        
+        # Підрахунок доходів за вчора
+        income = db.query(func.sum(Transaction.amount)).filter(
+            Transaction.type == TransactionType.INCOME,
+            func.date(Transaction.created_at) == yesterday
+        ).scalar() or 0
+        
+        # Підрахунок витрат за вчора
+        expenses = db.query(func.sum(Transaction.amount)).filter(
+            Transaction.type == TransactionType.EXPENSE,
+            func.date(Transaction.created_at) == yesterday
+        ).scalar() or 0
+        
+        # Підрахунок нових бронювань
+        new_bookings = db.query(Booking).filter(
+            func.date(Booking.created_at) == yesterday
+        ).count()
+        
+        report = f"""
+📊 Щоденний звіт за {yesterday.strftime('%d.%m.%Y')}
+
+💰 Доходи: {income:.2f} грн
+💸 Витрати: {expenses:.2f} грн
+📈 Прибуток: {income - expenses:.2f} грн
+🏠 Нові бронювання: {new_bookings}
+"""
+        
+        send_message_to_admin_sync(report)
+        return {"status": "success"}
+        
+    except Exception as e:
+        return {"status": "error", "error": str(e)}
+    finally:
+        db.close()
 
 
-@celery.task
-def report_period(period: str, apartment: str | None = None):
-    s = stats_period(period=period, apartment=apartment)
-    lines = [f"*Звіт за {period}:*", f"Дохід: *{s['revenue_uah']:.2f} грн*", f"Витрати: *{s['costs_uah']:.2f} грн*",
-             f"Прибуток: *{s['profit_uah']:.2f} грн*", "", "*По квартирах:*"]
-    for apt, d in s["per_apartment"].items():
-        lines.append(f"• *{apt}*: {d['revenue']:.2f} - {d['costs']:.2f} = *{d['profit']:.2f}* грн")
-    return {"text": "\n".join(lines)}
+@celery.task(name="process_booking_webhook")
+def process_booking_webhook(webhook_data: Dict[str, Any]):
+    """Обробка webhook від системи букінгу"""
+    db = SessionLocal()
+    try:
+        # Обробка webhook даних
+        # Це залежить від формату даних конкретного API букінгу
+        booking_ref = webhook_data.get("reference")
+        event_type = webhook_data.get("event_type")  # booking_created, booking_cancelled, etc.
+        
+        if event_type == "booking_created":
+            # Створюємо бронювання
+            pass
+        elif event_type == "booking_cancelled":
+            # Оновлюємо статус
+            booking = db.query(Booking).filter(
+                Booking.booking_reference == booking_ref
+            ).first()
+            if booking:
+                booking.status = "cancelled"
+                db.commit()
+        
+        return {"status": "success"}
+        
+    except Exception as e:
+        db.rollback()
+        return {"status": "error", "error": str(e)}
+    finally:
+        db.close()
+
+
+@celery.task(name="process_completed_stays")
+def process_completed_stays():
+    """Обробка завершених проживань та створення доходів"""
+    db = SessionLocal()
+    try:
+        today = date.today()
+        processed_count = 0
+        
+        # Отримуємо всі активні призначення з минулою датою виїзду
+        # які ще не мають створеного доходу
+        completed_assignments = db.query(ApartmentAssignment).filter(
+            ApartmentAssignment.is_active == True,
+            ApartmentAssignment.end_date.isnot(None),
+            ApartmentAssignment.end_date < datetime.combine(today, datetime.min.time()),
+            ApartmentAssignment.total_amount.isnot(None),
+            ApartmentAssignment.total_amount > 0,
+            ApartmentAssignment.income_created == False
+        ).all()
+        
+        # Отримуємо системного користувача (адміна) для транзакцій
+        admin = db.query(User).filter(
+            User.telegram_id == settings.TELEGRAM_ADMIN_ID
+        ).first()
+        
+        if not admin:
+            return {"status": "error", "error": "Admin user not found"}
+        
+        for assignment in completed_assignments:
+            try:
+                # Створюємо транзакцію доходу
+                transaction = Transaction(
+                    user_id=admin.id,
+                    apartment_id=assignment.apartment_id,
+                    type=TransactionType.INCOME,
+                    amount=assignment.total_amount,
+                    description=f"Проживання: {assignment.user.first_name or 'Мешканець'} "
+                               f"({assignment.start_date.strftime('%d.%m.%Y') if assignment.start_date else 'N/A'} - "
+                               f"{assignment.end_date.strftime('%d.%m.%Y') if assignment.end_date else 'N/A'})"
+                )
+                db.add(transaction)
+                
+                # Позначаємо що дохід створено
+                assignment.income_created = True
+                processed_count += 1
+                
+            except Exception as e:
+                print(f"Помилка обробки призначення {assignment.id}: {e}")
+                continue
+        
+        db.commit()
+        return {
+            "status": "success",
+            "processed": processed_count,
+            "message": f"Оброблено {processed_count} завершених проживань"
+        }
+        
+    except Exception as e:
+        db.rollback()
+        return {"status": "error", "error": str(e)}
+    finally:
+        db.close()
+

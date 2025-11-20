@@ -1,0 +1,19 @@
+[Unit]
+Description=Family House Celery Beat
+After=network.target postgresql.service redis.service
+Requires=postgresql.service redis.service
+
+[Service]
+Type=simple
+User=www-data
+WorkingDirectory=/opt/family_house
+Environment="PATH=/opt/family_house/venv/bin"
+ExecStart=/opt/family_house/venv/bin/pdm run celery -A app.celery_app beat --loglevel=INFO
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+

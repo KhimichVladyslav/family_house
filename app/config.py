@@ -1,33 +1,50 @@
-from pydantic import BaseSettings, Field
-from functools import lru_cache
+"""Конфігурація проекту"""
+import os
+from typing import Optional
+from pydantic_settings import BaseSettings
+
+
 class Settings(BaseSettings):
-    TELEGRAM_BOT_TOKEN: str = Field(..., env="TELEGRAM_BOT_TOKEN")
-    REDIS_URL: str = Field("redis://redis:6379/0", env="REDIS_URL")
-    DATABASE_URL: str = Field("sqlite:///data/app.db", env="DATABASE_URL")
-    BOT_ALLOWED_CHAT_IDS: str | None = Field(None, env="BOT_ALLOWED_CHAT_IDS")
-    TZ: str = Field("Europe/Kyiv", env="TZ")
-    ADMIN_USERNAME: str | None = Field(None, env="ADMIN_USERNAME")
-    ADMIN_PASSWORD: str | None = Field(None, env="ADMIN_PASSWORD")
-    REPORT_CHAT_IDS: str | None = Field(None, env="REPORT_CHAT_IDS")
-    DAILY_REPORT_CRON: str | None = Field("0 9 * * *", env="DAILY_REPORT_CRON")
-    GOOGLE_SHEETS_ENABLED: bool = Field(False, env="GOOGLE_SHEETS_ENABLED")
-    GOOGLE_SHEETS_CREDENTIALS_JSON: str | None = Field(None, env="GOOGLE_SHEETS_CREDENTIALS_JSON")
-    GOOGLE_SHEETS_SPREADSHEET: str | None = Field(None, env="GOOGLE_SHEETS_SPREADSHEET")
-    BOOKING_ICS_URL_1: str | None = Field(None, env="BOOKING_ICS_URL_1")
-    BOOKING_ICS_APT_1: str | None = Field(None, env="BOOKING_ICS_APT_1")
-    BOOKING_ICS_URL_2: str | None = Field(None, env="BOOKING_ICS_URL_2")
-    BOOKING_ICS_APT_2: str | None = Field(None, env="BOOKING_ICS_APT_2")
-    BOOKING_ICS_URL_3: str | None = Field(None, env="BOOKING_ICS_URL_3")
-    BOOKING_ICS_APT_3: str | None = Field(None, env="BOOKING_ICS_APT_3")
-    BOOKING_ICS_URL_4: str | None = Field(None, env="BOOKING_ICS_URL_4")
-    BOOKING_ICS_APT_4: str | None = Field(None, env="BOOKING_ICS_APT_4")
-    APT1_INVITE_LINK: str | None = Field(None, env="APT1_INVITE_LINK")
-    APT2_INVITE_LINK: str | None = Field(None, env="APT2_INVITE_LINK")
-    APT3_INVITE_LINK: str | None = Field(None, env="APT3_INVITE_LINK")
-    APT4_INVITE_LINK: str | None = Field(None, env="APT4_INVITE_LINK")
+    """Налаштування додатку"""
+    
+    # Telegram Bot
+    TELEGRAM_BOT_TOKEN: str
+    TELEGRAM_ADMIN_ID: int  # ID головного адміністратора
+    TELEGRAM_ADMIN_IDS: Optional[str] = None  # Додаткові адміністратори через кому (наприклад: "123,456,789")
+    
+    # Database (для Docker використовується ім'я сервісу "postgres")
+    DATABASE_URL: str = "postgresql://postgres:postgres@postgres:5432/family_house"
+    
+    # Redis
+    REDIS_URL: str = "redis://redis:6379/0"
+    
+    # Booking API (приклад для Booking.com або іншого сервісу)
+    BOOKING_API_KEY: Optional[str] = None
+    BOOKING_API_URL: Optional[str] = None
+    
+    # ICS календарі для бронювань (найпростіший варіант)
+    BOOKING_ICS_URL_1: Optional[str] = None
+    BOOKING_ICS_APT_1: Optional[str] = None
+    BOOKING_ICS_URL_2: Optional[str] = None
+    BOOKING_ICS_APT_2: Optional[str] = None
+    BOOKING_ICS_URL_3: Optional[str] = None
+    BOOKING_ICS_APT_3: Optional[str] = None
+    BOOKING_ICS_URL_4: Optional[str] = None
+    BOOKING_ICS_APT_4: Optional[str] = None
+    
+    # FastAPI
+    API_HOST: str = "0.0.0.0"
+    API_PORT: int = 8000
+    
+    # Celery
+    CELERY_BROKER_URL: str = "redis://redis:6379/0"
+    CELERY_RESULT_BACKEND: str = "redis://redis:6379/0"
+    
     class Config:
         env_file = ".env"
         case_sensitive = True
-@lru_cache()
-def get_settings() -> Settings:
-    return Settings()
+        extra = "ignore"  # Ігнорувати додаткові поля з .env які не визначені в класі
+
+
+settings = Settings()
+

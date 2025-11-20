@@ -1,0 +1,130 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: family_house_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-family_house}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - family_house_network
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis_family_house
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - family_house_network
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: family_house_api
+    restart: unless-stopped
+    command: >
+      pdm run uvicorn app.main:app
+      --host 0.0.0.0
+      --port 8000
+      --workers 2
+    env_file: .env
+    volumes:
+      - ./app:/app/app
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - family_house_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: family_house_bot
+    restart: unless-stopped
+    command: pdm run python -m app.bot
+    env_file: .env
+    volumes:
+      - ./app:/app/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - family_house_network
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: family_house_worker
+    restart: unless-stopped
+    command: pdm run celery -A app.celery_app.celery worker --loglevel=INFO --concurrency=2
+    env_file: .env
+    volumes:
+      - ./app:/app/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - family_house_network
+
+  beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: family_house_beat
+    restart: unless-stopped
+    command: >
+      pdm run celery -A app.celery_app beat --loglevel=INFO
+    env_file: .env
+    volumes:
+      - ./app:/app/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - family_house_network
+
+volumes:
+  postgres-data:
+    driver: local
+  redis-data:
+    driver: local
+
+networks:
+  family_house_network:
+    driver: bridge
+
